@@ -1,5 +1,5 @@
 #  mihomo (Clash Meta) 云舒配置
-# 版本 V1.6.7-26112901
+# 版本 V1.6.8-26113001
 # https://hey.run
 # 来源：
 # https://gist.github.com/liuran001/5ca84f7def53c70b554d3f765ff86a33
@@ -411,12 +411,12 @@ dns:
     "geosite:cn,private,apple,microsoft":
       - '127.0.0.1:953'
     "geosite:gfw":
-      - 'https://doh.hey.run/dns-query#海外dns'
+      - 'https://dl.hey.run/v2/6b1f9d'
     "geosite:!cn":
-      - 'https://doh.hey.run/dns-query#海外dns'
+      - 'https://dl.hey.run/v2/6b1f9d'
 
   fallback:
-    - 'https://doh.hey.run/dns-query#海外dns'
+    - 'https://dl.hey.run/v2/6b1f9d'
 
   fallback-filter:
     geoip: true
@@ -558,6 +558,9 @@ rules:
   - IP-CIDR,::1/128,DIRECT,no-resolve
   - IP-CIDR6,fc00::/7,DIRECT,no-resolve
   - IP-CIDR6,fe80::/10,DIRECT,no-resolve
+
+  # 自建 DoH 直连，避免 DNS 解析依赖代理节点
+  - DOMAIN,dl.hey.run,DIRECT
 
   # 自用白名单
   - RULE-SET,自用直连白名单,DIRECT
