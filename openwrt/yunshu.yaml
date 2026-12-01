@@ -578,21 +578,16 @@ rules:
 
   # 节点选择
   - RULE-SET,自用直连,DIRECT
-  # Google Play（海外边缘优先）：置于 自用GFW / GEOSITE,CN 之前，定向 Google 组
-  - DOMAIN-SUFFIX,googleapis.cn,Google
-  - DOMAIN-SUFFIX,xn--ngstr-lra8j.com,Google
-  - DOMAIN-SUFFIX,xn--ngstr-cn-8za9o.com,Google
-  - DOMAIN-SUFFIX,gvt1.com,Google
-  - DOMAIN,redirector.c.play.google.com,Google
+  # Google Play 国内下载：CN 入口与 CDN 走直连（走代理会连到国内 GGC 而超时）
+  - DOMAIN-SUFFIX,googleapis.cn,DIRECT
+  - DOMAIN-SUFFIX,xn--ngstr-lra8j.com,DIRECT
+  - DOMAIN-SUFFIX,xn--ngstr-cn-8za9o.com,DIRECT
+  - DOMAIN-SUFFIX,gvt1.com,DIRECT
   - RULE-SET,自用GFW,节点选择
   - GEOSITE,steam@cn,国内
   - GEOSITE,apple-cn,国内
   - GEOSITE,CN,国内
   - GEOIP,CN,国内
-  # Google Play 国内下载：CN 入口与 CDN 直连（走代理会连到国内 GGC 而超时）
-  - DOMAIN-SUFFIX,googleapis.cn,DIRECT
-  - DOMAIN-SUFFIX,xn--ngstr-lra8j.com,DIRECT
-  - DOMAIN-SUFFIX,xn--ngstr-cn-8za9o.com,DIRECT
 # - GEOSITE,biliintl,哔哩东南亚
 # - GEOSITE,bilibili,哔哩哔哩
   - GEOSITE,category-ai-!cn,境外AI
