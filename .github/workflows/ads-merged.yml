@@ -1,8 +1,10 @@
 name: Build ads-merged rules
 
-# 把 8 个上游广告规则集合并成一个 mrs + 一份裸域名 txt，发布到 rules-latest 这个固定 release。
+# 把 8 个上游广告规则集合并成一个 mrs + 一份裸域名 txt + 一份 Loon 规则集 lsr，
+# 发布到 rules-latest 这个固定 release。
 # OpenClash 侧通过固定 URL 拉取 mrs，见 openwrt/yunshu.yaml 的 rule-provider `ads-merged`。
 # mosdns 侧拉取 txt，见 OpenWrt 上 /etc/config/mosdns 的 ad_source。
+# Loon 侧把 lsr 的固定 URL 加到「订阅规则」中，策略选 REJECT。
 #
 # 上游基本都是 24h 更新一次，这里每天跑一次；也可以手动触发。
 on:
@@ -49,11 +51,14 @@ jobs:
           old_sha="$(jq -r '.sha256 // empty' rules/manifest.json 2>/dev/null || true)"
           new_txt_sha="$(jq -r '.txt_sha256 // empty' dist/build.json)"
           old_txt_sha="$(jq -r '.txt_sha256 // empty' rules/manifest.json 2>/dev/null || true)"
-          echo "新产物 sha256: $new_sha / txt: $new_txt_sha"
-          echo "已发布 sha256: ${old_sha:-（无）} / txt: ${old_txt_sha:-（无）}"
-          # 两个产物任一变化都需要重新发布；旧 manifest 没有 txt_sha256 时也要补发 txt
-          if [ -n "$old_sha" ] && [ "$old_sha" = "$new_sha" ] && [ "$old_txt_sha" = "$new_txt_sha" ]; then
-            echo "两个产物均无变化，跳过发布"
+          new_lsr_sha="$(jq -r '.lsr_sha256 // empty' dist/build.json)"
+          old_lsr_sha="$(jq -r '.lsr_sha256 // empty' rules/manifest.json 2>/dev/null || true)"
+          echo "新产物 sha256: $new_sha / txt: $new_txt_sha / lsr: $new_lsr_sha"
+          echo "已发布 sha256: ${old_sha:-（无）} / txt: ${old_txt_sha:-（无）} / lsr: ${old_lsr_sha:-（无）}"
+          # 任一产物变化都需要重新发布；旧 manifest 缺 txt/lsr 的 sha 时也要补发
+          if [ -n "$old_sha" ] && [ "$old_sha" = "$new_sha" ] \
+             && [ "$old_txt_sha" = "$new_txt_sha" ] && [ "$old_lsr_sha" = "$new_lsr_sha" ]; then
+            echo "三个产物均无变化，跳过发布"
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -66,11 +71,11 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view rules-latest >/dev/null 2>&1; then
-            gh release upload rules-latest dist/ads-merged.mrs dist/ads-merged.txt --clobber
+            gh release upload rules-latest dist/ads-merged.mrs dist/ads-merged.txt dist/ads-merged.lsr --clobber
           else
-            gh release create rules-latest dist/ads-merged.mrs dist/ads-merged.txt \
-              --title "广告拦截合并集（ads-merged.mrs / ads-merged.txt）" \
-              --notes "8 个上游广告规则集的并集。mrs 供 OpenClash(mihomo) rule-provider，txt 是同集合的裸域名版，供 mosdns adblock_set。每日自动重建。"
+            gh release create rules-latest dist/ads-merged.mrs dist/ads-merged.txt dist/ads-merged.lsr \
+              --title "广告拦截合并集（ads-merged.mrs / .txt / .lsr）" \
+              --notes "8 个上游广告规则集的并集。mrs 供 OpenClash(mihomo) rule-provider，txt 是同集合的裸域名版、供 mosdns adblock_set，lsr 是同集合的 Loon 规则集（DOMAIN-SUFFIX，行内不带策略）。每日自动重建。"
           fi
 
       - name: 更新清单并提交
@@ -111,9 +116,14 @@ jobs:
               "txt_entries": build.get("txt_entries"),
               "txt_bytes": build.get("txt_bytes"),
               "txt_sha256": build.get("txt_sha256"),
+              "lsr_entries": build.get("lsr_entries"),
+              "lsr_bytes": build.get("lsr_bytes"),
+              "lsr_sha256": build.get("lsr_sha256"),
+              "lsr_skipped": build.get("lsr_skipped"),
               "generated_at": build["generated_at"],
               "asset_url": "https://github.com/hello-yunshu/selfuse/releases/download/rules-latest/ads-merged.mrs",
               "txt_asset_url": "https://github.com/hello-yunshu/selfuse/releases/download/rules-latest/ads-merged.txt",
+              "lsr_asset_url": "https://github.com/hello-yunshu/selfuse/releases/download/rules-latest/ads-merged.lsr",
               "sources": build.get("sources", []),
           }
           manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
