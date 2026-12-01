@@ -578,6 +578,12 @@ rules:
 
   # 节点选择
   - RULE-SET,自用直连,DIRECT
+  # Google Play（海外边缘优先）：置于 自用GFW / GEOSITE,CN 之前，定向 Google 组
+  - DOMAIN-SUFFIX,googleapis.cn,Google
+  - DOMAIN-SUFFIX,xn--ngstr-lra8j.com,Google
+  - DOMAIN-SUFFIX,xn--ngstr-cn-8za9o.com,Google
+  - DOMAIN-SUFFIX,gvt1.com,Google
+  - DOMAIN,redirector.c.play.google.com,Google
   - RULE-SET,自用GFW,节点选择
   - GEOSITE,steam@cn,国内
   - GEOSITE,apple-cn,国内
