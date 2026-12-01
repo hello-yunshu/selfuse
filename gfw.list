@@ -3,6 +3,8 @@
 IP-CIDR,5.28.195.0/24
 
 # 域名
+# Google Play 下载 CDN（避免被 GEOSITE,CN 判为国内直连）
+DOMAIN-SUFFIX,xn--ngstr-lra8j.com
 # general
 DOMAIN-SUFFIX,openwrt.org
 DOMAIN-SUFFIX,idrlabs.com
