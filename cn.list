@@ -28,3 +28,11 @@ DOMAIN-SUFFIX,galaxyappstore.com
 # 其他
 DOMAIN-SUFFIX,readoor.cn
 DOMAIN-SUFFIX,erk8.com
+# Google Play 国内下载（CN 边缘，预留直连；等 Google 国内边缘恢复可达后自动生效）
+# 背景：国行设备 Play 会下发 rr*.xn--ngstr-lra8j.com 的国内 GGC 边缘。此前走代理（美/港）
+#   或直连到坏 IP 都会超时/连接关闭；本组（自用直连→DIRECT）为恢复后预留，届时无需再改 yaml。
+# 失效条件：该域被下发到不可达 IP，或 Google 改判到海外集群时，本组不生效（仍会失败）。
+# 取舍：gvt1.com 不加——它是 Google 全球 CDN，常解析到海外 IP，强制直连会变慢/失效，保留走代理。
+DOMAIN-SUFFIX,xn--ngstr-lra8j.com
+DOMAIN-SUFFIX,xn--ngstr-cn-8za9o.com
+DOMAIN-SUFFIX,googleapis.cn
