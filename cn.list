@@ -28,7 +28,3 @@ DOMAIN-SUFFIX,galaxyappstore.com
 # 其他
 DOMAIN-SUFFIX,readoor.cn
 DOMAIN-SUFFIX,erk8.com
-# Google Play 下载 CDN（CN 边缘，直连）
-DOMAIN-SUFFIX,xn--ngstr-lra8j.com
-DOMAIN-SUFFIX,xn--ngstr-cn-8za9o.com
-DOMAIN-SUFFIX,googleapis.cn
