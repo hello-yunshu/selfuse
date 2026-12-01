@@ -578,11 +578,6 @@ rules:
 
   # 节点选择
   - RULE-SET,自用直连,DIRECT
-  # Google Play 国内下载：CN 入口与 CDN 走直连（走代理会连到国内 GGC 而超时）
-  - DOMAIN-SUFFIX,googleapis.cn,DIRECT
-  - DOMAIN-SUFFIX,xn--ngstr-lra8j.com,香港
-  - DOMAIN-SUFFIX,xn--ngstr-cn-8za9o.com,香港
-  - DOMAIN-SUFFIX,gvt1.com,香港
   - RULE-SET,自用GFW,节点选择
   - GEOSITE,steam@cn,国内
   - GEOSITE,apple-cn,国内
