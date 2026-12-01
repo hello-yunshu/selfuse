@@ -36,3 +36,5 @@ DOMAIN-SUFFIX,erk8.com
 DOMAIN-SUFFIX,xn--ngstr-lra8j.com
 DOMAIN-SUFFIX,xn--ngstr-cn-8za9o.com
 DOMAIN-SUFFIX,googleapis.cn
+# gvt1-cn.com：Google 国内专属 CDN 域，实测直连可达（404/12ms、证书匹配）；代理反而绕远。
+DOMAIN-SUFFIX,gvt1-cn.com
