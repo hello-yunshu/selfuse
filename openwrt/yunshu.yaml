@@ -589,6 +589,10 @@ rules:
   - GEOSITE,apple-cn,国内
   - GEOSITE,CN,国内
   - GEOIP,CN,国内
+  # Google Play 国内下载：CN 入口与 CDN 直连（走代理会连到国内 GGC 而超时）
+  - DOMAIN-SUFFIX,googleapis.cn,DIRECT
+  - DOMAIN-SUFFIX,xn--ngstr-lra8j.com,DIRECT
+  - DOMAIN-SUFFIX,xn--ngstr-cn-8za9o.com,DIRECT
 # - GEOSITE,biliintl,哔哩东南亚
 # - GEOSITE,bilibili,哔哩哔哩
   - GEOSITE,category-ai-!cn,境外AI
