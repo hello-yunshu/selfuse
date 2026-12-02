@@ -1,7 +1,8 @@
 name: Build ads-merged rules
 
-# 把 8 个上游广告规则集合并成一个 mrs + 一份裸域名 txt + 一份 Loon 规则集 lsr，
+# 把 8 个上游广告规则集合并成一个 mrs + 一份裸域名 txt + Loon 规则集 lsr/list，
 # 发布到 rules-latest 这个固定 release。
+# lsr 与 list 内容逐字节一致，只是扩展名不同（lsr 为常见命名，list 为 Loon 官方示例命名）。
 # OpenClash 侧通过固定 URL 拉取 mrs，见 openwrt/yunshu.yaml 的 rule-provider `ads-merged`。
 # mosdns 侧拉取 txt，见 OpenWrt 上 /etc/config/mosdns 的 ad_source。
 # Loon 侧把 lsr 的固定 URL 加到「订阅规则」中，策略选 REJECT。
@@ -53,12 +54,15 @@ jobs:
           old_txt_sha="$(jq -r '.txt_sha256 // empty' rules/manifest.json 2>/dev/null || true)"
           new_lsr_sha="$(jq -r '.lsr_sha256 // empty' dist/build.json)"
           old_lsr_sha="$(jq -r '.lsr_sha256 // empty' rules/manifest.json 2>/dev/null || true)"
-          echo "新产物 sha256: $new_sha / txt: $new_txt_sha / lsr: $new_lsr_sha"
-          echo "已发布 sha256: ${old_sha:-（无）} / txt: ${old_txt_sha:-（无）} / lsr: ${old_lsr_sha:-（无）}"
-          # 任一产物变化都需要重新发布；旧 manifest 缺 txt/lsr 的 sha 时也要补发
+          new_list_sha="$(jq -r '.list_sha256 // empty' dist/build.json)"
+          old_list_sha="$(jq -r '.list_sha256 // empty' rules/manifest.json 2>/dev/null || true)"
+          echo "新产物 sha256: $new_sha / txt: $new_txt_sha / lsr: $new_lsr_sha / list: $new_list_sha"
+          echo "已发布 sha256: ${old_sha:-（无）} / txt: ${old_txt_sha:-（无）} / lsr: ${old_lsr_sha:-（无）} / list: ${old_list_sha:-（无）}"
+          # 任一产物变化都需要重新发布；旧 manifest 缺 txt/lsr/list 的 sha 时也要补发
           if [ -n "$old_sha" ] && [ "$old_sha" = "$new_sha" ] \
-             && [ "$old_txt_sha" = "$new_txt_sha" ] && [ "$old_lsr_sha" = "$new_lsr_sha" ]; then
-            echo "三个产物均无变化，跳过发布"
+             && [ "$old_txt_sha" = "$new_txt_sha" ] && [ "$old_lsr_sha" = "$new_lsr_sha" ] \
+             && [ "$old_list_sha" = "$new_list_sha" ]; then
+            echo "四个产物均无变化，跳过发布"
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -71,11 +75,11 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view rules-latest >/dev/null 2>&1; then
-            gh release upload rules-latest dist/ads-merged.mrs dist/ads-merged.txt dist/ads-merged.lsr --clobber
+            gh release upload rules-latest dist/ads-merged.mrs dist/ads-merged.txt dist/ads-merged.lsr dist/ads-merged.list --clobber
           else
-            gh release create rules-latest dist/ads-merged.mrs dist/ads-merged.txt dist/ads-merged.lsr \
-              --title "广告拦截合并集（ads-merged.mrs / .txt / .lsr）" \
-              --notes "8 个上游广告规则集的并集。mrs 供 OpenClash(mihomo) rule-provider，txt 是同集合的裸域名版、供 mosdns adblock_set，lsr 是同集合的 Loon 规则集（DOMAIN-SUFFIX，行内不带策略）。每日自动重建。"
+            gh release create rules-latest dist/ads-merged.mrs dist/ads-merged.txt dist/ads-merged.lsr dist/ads-merged.list \
+              --title "广告拦截合并集（ads-merged.mrs / .txt / .lsr / .list）" \
+              --notes "8 个上游广告规则集的并集。mrs 供 OpenClash(mihomo) rule-provider，txt 是同集合的裸域名版、供 mosdns adblock_set，lsr/list 是同集合的 Loon 规则集（DOMAIN-SUFFIX，行内不带策略；两者逐字节相同，仅扩展名不同）。每日自动重建。"
           fi
 
       - name: 更新清单并提交
@@ -120,10 +124,15 @@ jobs:
               "lsr_bytes": build.get("lsr_bytes"),
               "lsr_sha256": build.get("lsr_sha256"),
               "lsr_skipped": build.get("lsr_skipped"),
+              "list_entries": build.get("list_entries"),
+              "list_bytes": build.get("list_bytes"),
+              "list_sha256": build.get("list_sha256"),
+              "list_skipped": build.get("list_skipped"),
               "generated_at": build["generated_at"],
               "asset_url": "https://github.com/hello-yunshu/selfuse/releases/download/rules-latest/ads-merged.mrs",
               "txt_asset_url": "https://github.com/hello-yunshu/selfuse/releases/download/rules-latest/ads-merged.txt",
               "lsr_asset_url": "https://github.com/hello-yunshu/selfuse/releases/download/rules-latest/ads-merged.lsr",
+              "list_asset_url": "https://github.com/hello-yunshu/selfuse/releases/download/rules-latest/ads-merged.list",
               "sources": build.get("sources", []),
           }
           manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")

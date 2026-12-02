@@ -20,12 +20,14 @@
 #   OUT=/tmp/x.mrs MIHOMO=... ./scripts/build-ads-merged.sh
 #
 # 依赖：curl、python3、mihomo（需支持 convert-ruleset 子命令）
-# 输出：dist/ads-merged.mrs、dist/ads-merged.txt、dist/ads-merged.lsr 和 dist/build.json
+# 输出：dist/ads-merged.mrs、dist/ads-merged.txt、dist/ads-merged.lsr、
+#       dist/ads-merged.list 和 dist/build.json
 #
 # ads-merged.txt 是同一份并集集合的裸域名版本（每行一个域名），供 mosdns
-# 的 adblock_set 直接加载。ads-merged.lsr 是同一集合的 Loon 规则集版本
-# （每行 DOMAIN-SUFFIX,<域名>，行内不带策略），供 Loon 的订阅规则使用。
-# 三份产物共用同一集合，杜绝 mrs / txt / lsr 漂移。
+# 的 adblock_set 直接加载。ads-merged.lsr / ads-merged.list 是同一集合的
+# Loon 规则集版本（每行 DOMAIN-SUFFIX,<域名>，行内不带策略），两者内容
+# 逐字节一致，只是扩展名不同（.lsr 为 Loon 常见命名，.list 为其官方示例命名）。
+# 所有产物共用同一集合，杜绝漂移。
 #
 # 失败即退出，不会产出残缺文件：任何上游下载失败、格式变化、条目数
 # 低于健康下限，脚本都以非 0 退出，CI 因此不会发布新版本。
@@ -36,6 +38,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${OUT:-$ROOT/dist/ads-merged.mrs}"
 TXT_OUT="${TXT_OUT:-$(dirname "$OUT")/ads-merged.txt}"
 LSR_OUT="${LSR_OUT:-$(dirname "$OUT")/ads-merged.lsr}"
+LIST_OUT="${LIST_OUT:-$(dirname "$OUT")/ads-merged.list}"
 META="${META:-$ROOT/dist/build.json}"
 MIHOMO="${MIHOMO:-mihomo}"
 WORK="$(mktemp -d)"
@@ -182,13 +185,13 @@ PY
 # Loon 订阅规则文件逐行写规则、行内不带策略（策略由配置里的 `URL,策略` 统一指定），
 # 与 mrs 的 '+.domain' 语义一致，因此统一输出 DOMAIN-SUFFIX,<domain>。
 # 无法用单个 DOMAIN-SUFFIX 表示的条目（空格、逗号、通配符）会被跳过并记录。
-python3 - "$WORK/merged.yaml" "$WORK/ads-merged.lsr" "$WORK/lsr.json" <<'PY'
+python3 - "$WORK/merged.yaml" "$WORK/ads-merged.lsr" "$WORK/ads-merged.list" "$WORK/lsr.json" <<'PY'
 import json
 import os
 import re
 import sys
 
-yaml_path, lsr_path, meta_path = sys.argv[1:4]
+yaml_path, lsr_path, list_path, meta_path = sys.argv[1:5]
 
 # 规则值里出现这些字符就无法用一条 DOMAIN-SUFFIX 表达，跳过而不是产出歧义规则。
 UNREPRESENTABLE = re.compile(r"[\s,*?]")
@@ -206,14 +209,17 @@ for line in open(yaml_path, "r", errors="replace"):
         domains.add(t)
 
 ver = os.environ.get("RULE_VER", os.environ.get("GITHUB_RUN_NUMBER", "local"))
-with open(lsr_path, "w") as f:
-    f.write("# NAME: ads-merged\n")
-    f.write("# VERSION: %s\n" % ver)
-    f.write("# REPO: https://github.com/hello-yunshu/selfuse\n")
-    f.write("# URL: https://github.com/hello-yunshu/selfuse/releases/download/rules-latest/ads-merged.lsr\n")
-    f.write("# TOTAL: %d\n" % len(domains))
-    for d in sorted(domains):
-        f.write("DOMAIN-SUFFIX,%s\n" % d)
+content = [
+    "# NAME: ads-merged\n",
+    "# VERSION: %s\n" % ver,
+    "# REPO: https://github.com/hello-yunshu/selfuse\n",
+    "# TOTAL: %d\n" % len(domains),
+]
+content.extend("DOMAIN-SUFFIX,%s\n" % d for d in sorted(domains))
+# .lsr 与 .list 内容逐字节一致，只有扩展名不同（Loon 官方示例用 .list）。
+for path in (lsr_path, list_path):
+    with open(path, "w") as f:
+        f.writelines(content)
 
 with open(meta_path, "w") as f:
     json.dump({
@@ -304,8 +310,9 @@ if src != txt:
 sys.stderr.write("txt 校验通过：%d 条完全一致\n" % len(src))
 PY
 
-# lsr 校验：规则行集合 + 跳过集合必须与 mrs 源集合逐条一致
-python3 - "$WORK/merged.yaml" "$WORK/ads-merged.lsr" "$WORK/lsr.json" <<'PY'
+# lsr / list 校验：规则行集合 + 跳过集合必须与 mrs 源集合逐条一致，
+# 且 .lsr 与 .list 必须逐字节相同（只允许扩展名不同）。
+python3 - "$WORK/merged.yaml" "$WORK/ads-merged.lsr" "$WORK/ads-merged.list" "$WORK/lsr.json" <<'PY'
 import json
 import sys
 
@@ -316,40 +323,55 @@ with open(sys.argv[1], "r", errors="replace") as f:
         if t.startswith("- '"):
             src.add(t[3:-1].removeprefix("+."))
 
-lsr = set()
-with open(sys.argv[2], "r", errors="replace") as f:
-    for line in f:
-        t = line.strip()
-        if not t or t.startswith("#"):
-            continue
-        prefix = "DOMAIN-SUFFIX,"
-        if not t.startswith(prefix):
-            sys.stderr.write("校验失败：lsr 含非 DOMAIN-SUFFIX 行：%r\n" % t)
-            sys.exit(1)
-        lsr.add(t[len(prefix):])
-
-meta = json.load(open(sys.argv[3]))
+meta = json.load(open(sys.argv[4]))
 skipped = set(meta.get("skipped_rules", []))
 
-if src != (lsr | skipped):
-    sys.stderr.write("校验失败：lsr 与 mrs 源集合不一致（lsr 少 %d 条，多 %d 条）\n"
-                     % (len(src - lsr - skipped), len((lsr | skipped) - src)))
+
+def load_rules(path):
+    out = set()
+    with open(path, "r", errors="replace") as f:
+        for line in f:
+            t = line.strip()
+            if not t or t.startswith("#"):
+                continue
+            prefix = "DOMAIN-SUFFIX,"
+            if not t.startswith(prefix):
+                sys.stderr.write("校验失败：%s 含非 DOMAIN-SUFFIX 行：%r\n" % (path, t))
+                sys.exit(1)
+            out.add(t[len(prefix):])
+    return out
+
+
+for name, path in (("lsr", sys.argv[2]), ("list", sys.argv[3])):
+    got = load_rules(path)
+    if src != (got | skipped):
+        sys.stderr.write("校验失败：%s 与 mrs 源集合不一致（少 %d 条，多 %d 条）\n"
+                         % (name, len(src - got - skipped), len((got | skipped) - src)))
+        sys.exit(1)
+
+if open(sys.argv[2], "rb").read() != open(sys.argv[3], "rb").read():
+    sys.stderr.write("校验失败：.lsr 与 .list 内容不一致\n")
     sys.exit(1)
-sys.stderr.write("lsr 校验通过：%d 条一致（跳过 %d 条）\n" % (len(lsr), meta.get("skipped", 0)))
+
+sys.stderr.write("lsr/list 校验通过：%d 条一致（跳过 %d 条），两文件逐字节相同\n"
+                 % (len(load_rules(sys.argv[2])), meta.get("skipped", 0)))
 PY
 
 cp "$WORK/ads-merged.mrs" "$OUT"
 cp "$WORK/ads-merged.txt" "$TXT_OUT"
 cp "$WORK/ads-merged.lsr" "$LSR_OUT"
+cp "$WORK/ads-merged.list" "$LIST_OUT"
 
 if command -v sha256sum >/dev/null 2>&1; then
   SHA="$(sha256sum "$OUT" | awk '{print $1}')"
   TXT_SHA="$(sha256sum "$TXT_OUT" | awk '{print $1}')"
   LSR_SHA="$(sha256sum "$LSR_OUT" | awk '{print $1}')"
+  LIST_SHA="$(sha256sum "$LIST_OUT" | awk '{print $1}')"
 else
   SHA="$(shasum -a 256 "$OUT" | awk '{print $1}')"
   TXT_SHA="$(shasum -a 256 "$TXT_OUT" | awk '{print $1}')"
   LSR_SHA="$(shasum -a 256 "$LSR_OUT" | awk '{print $1}')"
+  LIST_SHA="$(shasum -a 256 "$LIST_OUT" | awk '{print $1}')"
 fi
 BYTES="$(wc -c < "$OUT" | tr -d ' ')"
 TXT_BYTES="$(wc -c < "$TXT_OUT" | tr -d ' ')"
@@ -358,6 +380,8 @@ LSR_BYTES="$(wc -c < "$LSR_OUT" | tr -d ' ')"
 LSR_LINES="$(awk '!/^#/{n++} END{print n+0}' "$LSR_OUT")"
 LSR_SKIPPED="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["skipped"])' "$WORK/lsr.json")"
 LSR_SKIPPED_SAMPLE="$(python3 -c 'import json,sys;print(json.dumps(json.load(open(sys.argv[1]))["skipped_sample"],ensure_ascii=False))' "$WORK/lsr.json")"
+LIST_BYTES="$(wc -c < "$LIST_OUT" | tr -d ' ')"
+LIST_LINES="$(awk '!/^#/{n++} END{print n+0}' "$LIST_OUT")"
 mkdir -p "$(dirname "$META")"
 
 # 把来源清单一起写进 build.json，供 manifest 追溯
@@ -382,6 +406,10 @@ cat > "$META" <<EOF
   "lsr_sha256": "$LSR_SHA",
   "lsr_skipped": $LSR_SKIPPED,
   "lsr_skipped_sample": $LSR_SKIPPED_SAMPLE,
+  "list_entries": $LIST_LINES,
+  "list_bytes": $LIST_BYTES,
+  "list_sha256": "$LIST_SHA",
+  "list_skipped": $LSR_SKIPPED,
   "generated_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "sources": $sources_json
 }
@@ -390,3 +418,4 @@ EOF
 printf '完成 %s（%s 字节，%s 条，sha256 %s）\n' "$OUT" "$BYTES" "$N" "$SHA"
 printf '完成 %s（%s 字节，%s 条，sha256 %s）\n' "$TXT_OUT" "$TXT_BYTES" "$TXT_LINES" "$TXT_SHA"
 printf '完成 %s（%s 字节，%s 条，跳过 %s 条，sha256 %s）\n' "$LSR_OUT" "$LSR_BYTES" "$LSR_LINES" "$LSR_SKIPPED" "$LSR_SHA"
+printf '完成 %s（%s 字节，%s 条，跳过 %s 条，sha256 %s）\n' "$LIST_OUT" "$LIST_BYTES" "$LIST_LINES" "$LSR_SKIPPED" "$LIST_SHA"
