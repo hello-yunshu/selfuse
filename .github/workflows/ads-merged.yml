@@ -6,6 +6,8 @@ name: Build ads-merged rules
 # OpenClash 侧通过固定 URL 拉取 mrs，见 openwrt/yunshu.yaml 的 rule-provider `ads-merged`。
 # mosdns 侧拉取 txt，见 OpenWrt 上 /etc/config/mosdns 的 ad_source。
 # Loon 侧把 lsr 的固定 URL 加到「订阅规则」中，策略选 REJECT。
+# jsDelivr 镜像：lsr/list 同时推到孤儿分支 rules-dist（单提交强制更新），
+# 对应 https://cdn.jsdelivr.net/gh/hello-yunshu/selfuse@rules-dist/ads-merged.lsr。
 #
 # 上游基本都是 24h 更新一次，这里每天跑一次；也可以手动触发。
 on:
@@ -81,6 +83,26 @@ jobs:
               --title "广告拦截合并集（ads-merged.mrs / .txt / .lsr / .list）" \
               --notes "8 个上游广告规则集的并集。mrs 供 OpenClash(mihomo) rule-provider，txt 是同集合的裸域名版、供 mosdns adblock_set，lsr/list 是同集合的 Loon 规则集（DOMAIN-SUFFIX，行内不带策略；两者逐字节相同，仅扩展名不同）。每日自动重建。"
           fi
+
+      # jsDelivr 只能代理仓库内的文件，不能代理 Release 资产；这里把 lsr/list
+      # 推到一个只含产物的孤儿分支，供 cdn.jsdelivr.net/gh/...@rules-dist/... 拉取。
+      # 用强制推送保持该分支只有 1 个提交，避免每天新增一个 ~4.5 MiB 的历史对象。
+      - name: 更新 jsDelivr 镜像分支（rules-dist）
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          cp dist/ads-merged.lsr dist/ads-merged.list "$tmp/"
+          cd "$tmp"
+          git init -q
+          git checkout -q -b rules-dist
+          git add ads-merged.lsr ads-merged.list
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "chore(rules): publish jsDelivr artifacts ($(jq -r .generated_at "$GITHUB_WORKSPACE/dist/build.json"))"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" rules-dist
 
       - name: 更新清单并提交
         if: steps.diff.outputs.changed == 'true'
