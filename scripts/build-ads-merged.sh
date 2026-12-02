@@ -29,6 +29,13 @@
 # 逐字节一致，只是扩展名不同（.lsr 为 Loon 常见命名，.list 为其官方示例命名）。
 # 所有产物共用同一集合，杜绝漂移。
 #
+# 深度去重（每次构建自动执行）：
+#   1. 归一化：小写、去行尾空白与结尾点、非 ASCII 转 punycode、去重；
+#   2. 后缀覆盖：若集合内存在父级后缀（如 example.com），其所有子域
+#      （a.example.com）都是冗余，直接删除，父级保留；不依赖公共后缀表；
+#   3. 构建时校验：保留项之间不能互相覆盖、原集合每条都能被保留项命中，
+#      并随机抽样删除/保留条目复验，任一失败即构建失败。
+#
 # 失败即退出，不会产出残缺文件：任何上游下载失败、格式变化、条目数
 # 低于健康下限，脚本都以非 0 退出，CI 因此不会发布新版本。
 #
@@ -91,12 +98,14 @@ for s in "${SRC[@]}"; do
   fi
 done
 
-python3 - "$WORK" "$WORK/merged.yaml" "$WORK/ads-merged.txt" <<'PY'
+python3 - "$WORK" "$WORK/merged.yaml" "$WORK/ads-merged.txt" "$WORK/dedup.json" <<'PY'
+import json
 import os
+import random
 import re
 import sys
 
-work, yaml_path, txt_path = sys.argv[1:4]
+work, yaml_path, txt_path, dedup_path = sys.argv[1:5]
 
 # 健康下限：低于它就说明上游改格式或返回了空壳，直接失败
 FLOOR = {
@@ -110,6 +119,10 @@ FLOOR = {
     "bm7": 200000,
 }
 TOTAL_MIN, TOTAL_MAX = 450000, 900000
+# 深度去重后的健康下限，防止后缀裁剪逻辑出错把集合删空
+DEDUP_MIN = 400000
+SAMPLE_SIZE = 200
+SAMPLE_SEED = 20261202
 
 IPLIKE = re.compile(r"^[\d.]+$")
 
@@ -141,9 +154,25 @@ def norm(line):
     # 过滤 IP 和内嵌主机头，这些不是域名
     if IPLIKE.match(t):
         return None
-    return t
+    # 非 ASCII 统一转 punycode，避免 Unicode 与 xn-- 两种写法被当成不同条目
+    if not t.isascii():
+        try:
+            t = t.encode("idna").decode("ascii")
+        except UnicodeError:
+            return None
+    return t.rstrip(".")
 
 
+def parent_suffixes(domain):
+    parts = domain.split(".")
+    return [".".join(parts[i:]) for i in range(1, len(parts))]
+
+
+def rule_bytes(items):
+    return sum(len("DOMAIN-SUFFIX,") + len(d) + 1 for d in items)
+
+
+all_entries = []
 domains = set()
 for name, floor in FLOOR.items():
     path = os.path.join(work, name + ".list")
@@ -153,31 +182,118 @@ for name, floor in FLOOR.items():
             d = norm(line)
             if d:
                 local.add(d)
+                all_entries.append(d)
     sys.stderr.write("  %-14s 条目 %d（下限 %d）\n" % (name, len(local), floor))
     if len(local) < floor:
         sys.stderr.write("异常：%s 只有 %d 条，低于下限 %d，拒绝产出\n" % (name, len(local), floor))
         sys.exit(1)
     domains |= local
 
-n = len(domains)
-sys.stderr.write("并集去重后 %d 条\n" % n)
-if not (TOTAL_MIN <= n <= TOTAL_MAX):
-    sys.stderr.write("并集 %d 条超出合理区间 [%d, %d]，拒绝产出\n" % (n, TOTAL_MIN, TOTAL_MAX))
+before_entries = len(domains)
+raw_entries = len(all_entries)
+sys.stderr.write("并集去重后 %d 条（原始归一化行 %d）\n" % (before_entries, raw_entries))
+if not (TOTAL_MIN <= before_entries <= TOTAL_MAX):
+    sys.stderr.write("并集 %d 条超出合理区间 [%d, %d]，拒绝产出\n"
+                     % (before_entries, TOTAL_MIN, TOTAL_MAX))
     sys.exit(1)
+
+# 深度去重：整份集合都是 DOMAIN-SUFFIX 语义，父级已在集合里时子域完全冗余。
+# 父级必须真实存在于集合中，不按公共后缀表（com.cn / co.uk 等）做任何推断。
+kept = set()
+for d in sorted(domains):
+    if not any(p in domains for p in parent_suffixes(d)):
+        kept.add(d)
+
+if not (DEDUP_MIN <= len(kept) <= before_entries):
+    sys.stderr.write("异常：后缀裁剪后 %d 条，超出合理区间 [%d, %d]，拒绝产出\n"
+                     % (len(kept), DEDUP_MIN, before_entries))
+    sys.exit(1)
+
+# 校验 1：保留项不能再被另一个保留项覆盖（保证没有残留冗余）
+redundant_kept = [k for k in kept if any(p in kept for p in parent_suffixes(k))]
+if redundant_kept:
+    sys.stderr.write("校验失败：仍有 %d 条保留项被其他保留项覆盖，例如 %s\n"
+                     % (len(redundant_kept), redundant_kept[:3]))
+    sys.exit(1)
+
+# 校验 2：原集合每一条都必须能被某个保留项按 DOMAIN-SUFFIX 命中。
+# kept ⊆ domains，且每个 domain 都被 kept 的后缀覆盖，即证明去重前后拦截范围等价。
+missing = 0
+for d in domains:
+    if not any(s in kept for s in [d] + parent_suffixes(d)):
+        missing += 1
+if missing:
+    sys.stderr.write("校验失败：%d 条原条目无法被保留集合命中\n" % missing)
+    sys.exit(1)
+
+# 校验 3：随机抽样被删条目，确认仍能被某个保留的父后缀命中
+removed = sorted(domains - kept)
+rng = random.Random(SAMPLE_SEED)
+sample_removed = rng.sample(removed, min(SAMPLE_SIZE, len(removed)))
+sample_removed_examples = []
+for d in sample_removed:
+    hits = [p for p in parent_suffixes(d) if p in kept]
+    if not hits:
+        sys.stderr.write("校验失败：被删条目 %s 找不到命中的保留后缀\n" % d)
+        sys.exit(1)
+    if len(sample_removed_examples) < 5:
+        sample_removed_examples.append({"removed": d, "matched_suffix": hits[0]})
+
+# 校验 4：随机抽样保留条目，确认它们仍是集合内的根，行为与去重前一致
+sample_kept = rng.sample(sorted(kept), min(SAMPLE_SIZE, len(kept)))
+for k in sample_kept:
+    if k not in domains or any(p in kept for p in parent_suffixes(k)):
+        sys.stderr.write("校验失败：保留条目 %s 行为不一致\n" % k)
+        sys.exit(1)
+
+exact_duplicates = raw_entries - before_entries
+subdomain_covered = before_entries - len(kept)
+removed_entries = raw_entries - len(kept)
+if removed_entries != exact_duplicates + subdomain_covered:
+    sys.stderr.write("校验失败：删除条目分类计数不闭合\n")
+    sys.exit(1)
+
+before_bytes = rule_bytes(domains)
+after_bytes = rule_bytes(kept)
+sys.stderr.write(
+    "深度去重：%d 行 -> 唯一 %d -> 保留 %d（完全重复 %d，子域覆盖 %d）\n"
+    % (raw_entries, before_entries, len(kept), exact_duplicates, subdomain_covered)
+)
+sys.stderr.write(
+    "自动校验通过：删除样本 %d/%d 仍被父后缀命中，保留样本 %d/%d 无父级冗余\n"
+    % (len(sample_removed), len(sample_removed), len(sample_kept), len(sample_kept))
+)
+
+with open(dedup_path, "w") as f:
+    json.dump({
+        "raw_entries": raw_entries,
+        "before_entries": before_entries,
+        "after_entries": len(kept),
+        "removed_entries": removed_entries,
+        "exact_duplicates": exact_duplicates,
+        "subdomain_covered": subdomain_covered,
+        "before_bytes": before_bytes,
+        "after_bytes": after_bytes,
+        "sample_removed_checked": len(sample_removed),
+        "sample_removed_ok": len(sample_removed),
+        "sample_kept_checked": len(sample_kept),
+        "sample_kept_ok": len(sample_kept),
+        "sample_removed_examples": sample_removed_examples,
+    }, f, ensure_ascii=False)
 
 with open(yaml_path, "w") as f:
     f.write("payload:\n")
-    for d in sorted(domains):
+    for d in sorted(kept):
         f.write("  - '+.%s'\n" % d)
 
-# mosdns 文本版：与 mrs 来自同一份 domains 集合，每行一个裸域名。
+# mosdns 文本版：与 mrs 来自同一份 kept 集合，每行一个裸域名。
 # 头部注释便于追溯版本与来源；mosdns 的 adblock_set 会跳过 # 开头行。
 with open(txt_path, "w") as f:
     f.write("#TITLE=ads-merged\n")
     f.write("#VER=%s\n" % os.environ.get("RULE_VER", os.environ.get("GITHUB_RUN_NUMBER", "local")))
     f.write("#URL=https://github.com/hello-yunshu/selfuse/releases/download/rules-latest/ads-merged.txt\n")
-    f.write("#TOTAL_LINES=%d\n" % len(domains))
-    for d in sorted(domains):
+    f.write("#TOTAL_LINES=%d\n" % len(kept))
+    for d in sorted(kept):
         f.write(d + "\n")
 PY
 
@@ -382,6 +498,19 @@ LSR_SKIPPED="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["s
 LSR_SKIPPED_SAMPLE="$(python3 -c 'import json,sys;print(json.dumps(json.load(open(sys.argv[1]))["skipped_sample"],ensure_ascii=False))' "$WORK/lsr.json")"
 LIST_BYTES="$(wc -c < "$LIST_OUT" | tr -d ' ')"
 LIST_LINES="$(awk '!/^#/{n++} END{print n+0}' "$LIST_OUT")"
+
+DEDUP_JSON="$WORK/dedup.json"
+dedup_field() {
+  python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$DEDUP_JSON" "$1"
+}
+DEDUP_RAW="$(dedup_field raw_entries)"
+DEDUP_BEFORE="$(dedup_field before_entries)"
+DEDUP_AFTER="$(dedup_field after_entries)"
+DEDUP_REMOVED="$(dedup_field removed_entries)"
+DEDUP_EXACT="$(dedup_field exact_duplicates)"
+DEDUP_COVERED="$(dedup_field subdomain_covered)"
+DEDUP_BEFORE_BYTES="$(dedup_field before_bytes)"
+DEDUP_AFTER_BYTES="$(dedup_field after_bytes)"
 mkdir -p "$(dirname "$META")"
 
 # 把来源清单一起写进 build.json，供 manifest 追溯
@@ -410,6 +539,14 @@ cat > "$META" <<EOF
   "list_bytes": $LIST_BYTES,
   "list_sha256": "$LIST_SHA",
   "list_skipped": $LSR_SKIPPED,
+  "dedup_raw_entries": $DEDUP_RAW,
+  "dedup_before_entries": $DEDUP_BEFORE,
+  "dedup_after_entries": $DEDUP_AFTER,
+  "dedup_removed_entries": $DEDUP_REMOVED,
+  "dedup_exact_duplicates": $DEDUP_EXACT,
+  "dedup_subdomain_covered": $DEDUP_COVERED,
+  "dedup_before_bytes": $DEDUP_BEFORE_BYTES,
+  "dedup_after_bytes": $DEDUP_AFTER_BYTES,
   "generated_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "sources": $sources_json
 }
@@ -419,3 +556,5 @@ printf '完成 %s（%s 字节，%s 条，sha256 %s）\n' "$OUT" "$BYTES" "$N" "$
 printf '完成 %s（%s 字节，%s 条，sha256 %s）\n' "$TXT_OUT" "$TXT_BYTES" "$TXT_LINES" "$TXT_SHA"
 printf '完成 %s（%s 字节，%s 条，跳过 %s 条，sha256 %s）\n' "$LSR_OUT" "$LSR_BYTES" "$LSR_LINES" "$LSR_SKIPPED" "$LSR_SHA"
 printf '完成 %s（%s 字节，%s 条，跳过 %s 条，sha256 %s）\n' "$LIST_OUT" "$LIST_BYTES" "$LIST_LINES" "$LSR_SKIPPED" "$LIST_SHA"
+printf '深度去重：原始 %s 行 -> 唯一 %s -> 保留 %s（完全重复 %s，子域覆盖 %s；%s -> %s 字节）\n' \
+  "$DEDUP_RAW" "$DEDUP_BEFORE" "$DEDUP_AFTER" "$DEDUP_EXACT" "$DEDUP_COVERED" "$DEDUP_BEFORE_BYTES" "$DEDUP_AFTER_BYTES"
