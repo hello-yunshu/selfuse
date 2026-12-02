@@ -104,6 +104,62 @@ jobs:
               commit -q -m "chore(rules): publish jsDelivr artifacts ($(jq -r .generated_at "$GITHUB_WORKSPACE/dist/build.json"))"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" rules-dist
 
+      # jsDelivr 对 branch 有 12 小时 CDN 缓存；强推后主动 purge，并回读校验。
+      # purge/验证失败只告警，不影响产物发布；结果写入 build.json 和 manifest。
+      - name: 刷新并验证 jsDelivr 缓存
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          set -uo pipefail
+          repo="${GITHUB_REPOSITORY,,}"
+          purge_ok=true
+          for f in ads-merged.lsr ads-merged.list; do
+            purl="https://purge.jsdelivr.net/gh/${repo}@rules-dist/$f"
+            resp="$(curl -sS -L -m 30 --retry 3 --retry-delay 2 -w '\n%{http_code}' "$purl" 2>&1)" || true
+            code="${resp##*$'\n'}"
+            echo "purge $f: HTTP $code"
+            echo "${resp%$'\n'*}" | head -c 600 || true
+            echo
+            if [ "$code" != "200" ] || echo "$resp" | grep -q '"throttled": true'; then
+              echo "::warning::jsDelivr purge 未成功（$f，HTTP $code），将依赖自然过期"
+              purge_ok=false
+            fi
+          done
+
+          local_sha="$(jq -r '.lsr_sha256' dist/build.json)"
+          local_size="$(jq -r '.lsr_bytes' dist/build.json)"
+          verified=false
+          delay=0
+          for attempt in 1 2 3 4 5; do
+            sleep $(( attempt == 1 ? 0 : 8 ))
+            delay=$(( (attempt - 1) * 8 ))
+            rm -f /tmp/jsdelivr.lsr
+            body_size="$(curl -sS -m 30 -o /tmp/jsdelivr.lsr -w '%{size_download}' \
+              "https://cdn.jsdelivr.net/gh/${repo}@rules-dist/ads-merged.lsr" 2>/dev/null)" || body_size=0
+            got_sha="$(sha256sum /tmp/jsdelivr.lsr 2>/dev/null | awk '{print $1}')"
+            echo "验证第 $attempt 次：size=$body_size sha=$got_sha"
+            if [ "$body_size" = "$local_size" ] && [ "$got_sha" = "$local_sha" ]; then
+              verified=true
+              break
+            fi
+          done
+          if [ "$verified" = "true" ]; then
+            echo "jsDelivr 已验证为当前版本（约 ${delay}s 内生效）"
+          else
+            echo "::warning::purge 后 ${delay}s 内 jsDelivr 仍返回旧内容，依赖后续 CDN 过期"
+          fi
+
+          python3 - "$purge_ok" "$verified" "$delay" <<'PY'
+          import json
+          import sys
+
+          path = "dist/build.json"
+          meta = json.load(open(path))
+          meta["jsdelivr_purged"] = sys.argv[1] == "true"
+          meta["jsdelivr_verified"] = sys.argv[2] == "true"
+          meta["jsdelivr_purge_delay_s"] = int(sys.argv[3])
+          json.dump(meta, open(path, "w"), ensure_ascii=False, indent=2)
+          PY
+
       - name: 更新清单并提交
         if: steps.diff.outputs.changed == 'true'
         run: |
@@ -158,6 +214,9 @@ jobs:
               "dedup_subdomain_covered": build.get("dedup_subdomain_covered"),
               "dedup_before_bytes": build.get("dedup_before_bytes"),
               "dedup_after_bytes": build.get("dedup_after_bytes"),
+              "jsdelivr_purged": build.get("jsdelivr_purged"),
+              "jsdelivr_verified": build.get("jsdelivr_verified"),
+              "jsdelivr_purge_delay_s": build.get("jsdelivr_purge_delay_s"),
               "generated_at": build["generated_at"],
               "asset_url": "https://github.com/hello-yunshu/selfuse/releases/download/rules-latest/ads-merged.mrs",
               "txt_asset_url": "https://github.com/hello-yunshu/selfuse/releases/download/rules-latest/ads-merged.txt",
