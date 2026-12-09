@@ -1,5 +1,5 @@
 #  mihomo (Clash Meta) 云舒配置
-# 版本 V1.6.8-26113001
+# 版本 V1.6.9-26120901
 # https://hey.run
 # 来源：
 # https://gist.github.com/liuran001/5ca84f7def53c70b554d3f765ff86a33
@@ -370,6 +370,9 @@ tun:
 # 已配置 ipv6
 dns:
   enable: true
+  # 优先使用 Hosts，配合 CFI 后续的 Hosts Only 架构
+  use-hosts: true
+  use-system-hosts: true
   listen: :1053
   ipv6: true
   enhanced-mode: fake-ip
