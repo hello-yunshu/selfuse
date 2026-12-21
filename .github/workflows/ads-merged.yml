@@ -6,8 +6,8 @@ name: Build ads-merged rules
 # OpenClash 侧通过固定 URL 拉取 mrs，见 openwrt/yunshu.yaml 的 rule-provider `ads-merged`。
 # mosdns 侧拉取 txt，见 OpenWrt 上 /etc/config/mosdns 的 ad_source。
 # Loon 侧把 lsr 的固定 URL 加到「订阅规则」中，策略选 REJECT。
-# jsDelivr 镜像：lsr/list 同时推到游离标签 rules-dist（不挂在任何分支上，单提交强制更新），
-# 对应 https://cdn.jsdelivr.net/gh/hello-yunshu/selfuse@rules-dist/ads-merged.lsr。
+# jsDelivr 镜像：mrs/txt/lsr/list 四个产物都推到游离标签 rules-dist（不挂在任何分支上，单提交强制更新），
+# 对应 https://cdn.jsdelivr.net/gh/hello-yunshu/selfuse@rules-dist/ads-merged.{mrs,txt,lsr,list}。
 #
 # 上游基本都是 24h 更新一次，这里每天跑一次；也可以手动触发。
 on:
@@ -84,10 +84,10 @@ jobs:
               --notes "8 个上游广告规则集的并集。mrs 供 OpenClash(mihomo) rule-provider，txt 是同集合的裸域名版、供 mosdns adblock_set，lsr/list 是同集合的 Loon 规则集（DOMAIN-SUFFIX，行内不带策略；两者逐字节相同，仅扩展名不同）。每日自动重建。"
           fi
 
-      # jsDelivr 只能代理仓库内的文件，不能代理 Release 资产；这里把 lsr/list
-      # 推到一个只含产物的游离标签 rules-dist（不挂在任何分支，仓库只保留 master），
+      # jsDelivr 只能代理仓库内的文件，不能代理 Release 资产；这里把 mrs/txt/lsr/list
+      # 全部产物推到一个只含产物的游离标签 rules-dist（不挂在任何分支，仓库只保留 master），
       # 供 cdn.jsdelivr.net/gh/...@rules-dist/... 拉取（jsDelivr 支持 tag）。
-      # 用强制更新保持该标签只指向 1 个提交，避免每天新增一个 ~4.5 MiB 的历史对象。
+      # 用强制更新保持该标签只指向 1 个提交，避免每天新增约十几 MB 的历史对象。
       - name: 更新 jsDelivr 镜像标签（rules-dist）
         if: steps.diff.outputs.changed == 'true'
         env:
@@ -95,10 +95,10 @@ jobs:
         run: |
           set -euo pipefail
           tmp="$(mktemp -d)"
-          cp dist/ads-merged.lsr dist/ads-merged.list "$tmp/"
+          cp dist/ads-merged.mrs dist/ads-merged.txt dist/ads-merged.lsr dist/ads-merged.list "$tmp/"
           cd "$tmp"
           git init -q
-          git add ads-merged.lsr ads-merged.list
+          git add ads-merged.mrs ads-merged.txt ads-merged.lsr ads-merged.list
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
               commit -q -m "chore(rules): publish jsDelivr artifacts ($(jq -r .generated_at "$GITHUB_WORKSPACE/dist/build.json"))"
@@ -115,7 +115,7 @@ jobs:
           set -uo pipefail
           repo="${GITHUB_REPOSITORY,,}"
           purge_ok=true
-          for f in ads-merged.lsr ads-merged.list; do
+          for f in ads-merged.mrs ads-merged.txt ads-merged.lsr ads-merged.list; do
             purl="https://purge.jsdelivr.net/gh/${repo}@rules-dist/$f"
             resp="$(curl -sS -L -m 30 --retry 3 --retry-delay 2 -w '\n%{http_code}' "$purl" 2>&1)" || true
             code="${resp##*$'\n'}"
@@ -128,27 +128,34 @@ jobs:
             fi
           done
 
-          local_sha="$(jq -r '.lsr_sha256' dist/build.json)"
-          local_size="$(jq -r '.lsr_bytes' dist/build.json)"
           verified=false
           delay=0
           for attempt in 1 2 3 4 5; do
             sleep $(( attempt == 1 ? 0 : 8 ))
             delay=$(( (attempt - 1) * 8 ))
-            rm -f /tmp/jsdelivr.lsr
-            body_size="$(curl -sS -m 30 -o /tmp/jsdelivr.lsr -w '%{size_download}' \
-              "https://cdn.jsdelivr.net/gh/${repo}@rules-dist/ads-merged.lsr" 2>/dev/null)" || body_size=0
-            got_sha="$(sha256sum /tmp/jsdelivr.lsr 2>/dev/null | awk '{print $1}')"
-            echo "验证第 $attempt 次：size=$body_size sha=$got_sha"
-            if [ "$body_size" = "$local_size" ] && [ "$got_sha" = "$local_sha" ]; then
+            all_ok=true
+            for spec in "ads-merged.mrs:sha256:bytes" "ads-merged.txt:txt_sha256:txt_bytes" "ads-merged.lsr:lsr_sha256:lsr_bytes" "ads-merged.list:list_sha256:list_bytes"; do
+              f="${spec%%:*}"; rest="${spec#*:}"; sha_key="${rest%%:*}"; size_key="${rest#*:}"
+              local_sha="$(jq -r ".$sha_key" dist/build.json)"
+              local_size="$(jq -r ".$size_key" dist/build.json)"
+              rm -f "/tmp/jsdelivr.$f"
+              body_size="$(curl -sS -m 120 -o "/tmp/jsdelivr.$f" -w '%{size_download}' \
+                "https://cdn.jsdelivr.net/gh/${repo}@rules-dist/$f" 2>/dev/null)" || body_size=0
+              got_sha="$(sha256sum "/tmp/jsdelivr.$f" 2>/dev/null | awk '{print $1}')"
+              echo "验证第 $attempt 次 $f：size=$body_size sha=$got_sha"
+              if [ "$body_size" != "$local_size" ] || [ "$got_sha" != "$local_sha" ]; then
+                all_ok=false
+              fi
+            done
+            if [ "$all_ok" = "true" ]; then
               verified=true
               break
             fi
           done
           if [ "$verified" = "true" ]; then
-            echo "jsDelivr 已验证为当前版本（约 ${delay}s 内生效）"
+            echo "jsDelivr 四个产物均已验证为当前版本（约 ${delay}s 内生效）"
           else
-            echo "::warning::purge 后 ${delay}s 内 jsDelivr 仍返回旧内容，依赖后续 CDN 过期"
+            echo "::warning::purge 后 ${delay}s 内 jsDelivr 仍有产物返回旧内容，依赖后续 CDN 过期"
           fi
 
           python3 - "$purge_ok" "$verified" "$delay" <<'PY'
