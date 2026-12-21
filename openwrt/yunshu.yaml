@@ -262,7 +262,7 @@ rule-providers:
     behavior: classical
     path: "./rule_provider/whitelist-cn-self.txt"
     format: text
-    url: https://raw.githubusercontent.com/hello-yunshu/selfuse/refs/heads/master/white-cn.list
+    url: https://cdn.jsdelivr.net/gh/hello-yunshu/selfuse@master/white-cn.list
     interval: 43200
 
   自用直连:
@@ -270,7 +270,7 @@ rule-providers:
     behavior: classical
     path: "./rule_provider/cn-self.txt"
     format: text
-    url: https://raw.githubusercontent.com/hello-yunshu/selfuse/refs/heads/master/cn.list
+    url: https://cdn.jsdelivr.net/gh/hello-yunshu/selfuse@master/cn.list
     interval: 43200
 
   自用GFW:
@@ -278,7 +278,7 @@ rule-providers:
     behavior: classical
     path: "./rule_provider/GFW-self.txt"
     format: text
-    url: https://raw.githubusercontent.com/hello-yunshu/selfuse/refs/heads/master/gfw.list
+    url: https://cdn.jsdelivr.net/gh/hello-yunshu/selfuse@master/gfw.list
     interval: 43200
 
   自用海外DNS:
@@ -286,7 +286,7 @@ rule-providers:
     behavior: classical
     path: "./rule_provider/overseas-dns-self.txt"
     format: text
-    url: https://raw.githubusercontent.com/hello-yunshu/selfuse/refs/heads/master/overseas-dns.list
+    url: https://cdn.jsdelivr.net/gh/hello-yunshu/selfuse@master/overseas-dns.list
     interval: 86400
 
 mode: rule
