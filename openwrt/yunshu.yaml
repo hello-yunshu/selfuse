@@ -204,13 +204,13 @@ rule-providers:
   # 上游：217heidai/adblockfilters、privacy-protection-tools/anti-ad、Cats-Team/AdRules、
   #       Loyalsoldier/clash-rules(reject)、neodevpro/neodevhost、
   #       hagezi/dns-blocklists(pro)、sjhgvr/oisd(big)、blackmatrix7/ios_rule_script(Advertising)
-  # 产物地址固定，随上游更新覆盖同一 release 资产
+  # 产物地址固定，随上游更新覆盖同一 release 资产；此处走 jsDelivr 镜像（@rules-dist 游离标签）
   ads-merged:
     type: http
     behavior: domain
     format: mrs
     path: ./rule_provider/ads-merged.mrs
-    url: "https://github.hey.run/hello-yunshu/selfuse/releases/download/rules-latest/ads-merged.mrs"
+    url: "https://cdn.jsdelivr.net/gh/hello-yunshu/selfuse@rules-dist/ads-merged.mrs"
     interval: 86400
 
   # reject_non_ip_no_drop:
