@@ -9,7 +9,7 @@ DOMAIN-SUFFIX,dns.pub
 
 # 360 DNS
 DOMAIN-SUFFIX,doh.360.cn
-DOMAIN-SUFFIX, dot.360.cn
+DOMAIN-SUFFIX,dot.360.cn
 
 # 百度 DNS
 DOMAIN-SUFFIX,doh.baidu.com
@@ -101,20 +101,84 @@ DOMAIN-SUFFIX,speed.cloudflare.com
 # 芙崽
 DOMAIN-SUFFIX,robopoet.com
 
+# 存储 / 网络检测（与路由器 mosdns 白名单保持一致）
+DOMAIN-SUFFIX,account.synology.com
+DOMAIN-SUFFIX,checkip.synology.com
+DOMAIN-SUFFIX,checkipv6.synology.com
+DOMAIN-SUFFIX,ddns.synology.com
+DOMAIN-SUFFIX,checkip.dyndns.org
+DOMAIN-SUFFIX,test-ipv6.com
 
-# =============== 推送通道（2026-11-12 放行）===============
+
+# =============== 关键业务豁免（2026-12-16 审计补齐）===============
+# 本文件除作为 OpenClash 直连白名单外，还被 scripts/build-ads-merged.sh
+# 作为广告豁免清单读取：等于或属于以下域后缀的广告规则不会进入合并集。
+# 两层白名单都位于广告拦截规则之前，用于兜底上游宽泛父域（如 360.cn）对子域的覆盖。
+# 注意：fake-ip-filter 只控制 Fake-IP 分配，不是白名单，不能替代这里的条目。
+
+# 运营商号码认证（本机号码一键登录）
+DOMAIN-SUFFIX,id6.me
+DOMAIN-SUFFIX,cmpassport.com
+DOMAIN-SUFFIX,enrichgw.10010.com
+DOMAIN-SUFFIX,hap.10010.com
+DOMAIN-SUFFIX,nishub1.10010.com
+DOMAIN-SUFFIX,mdn.open.wo.cn
+DOMAIN-SUFFIX,hmrz.wo.cn
+DOMAIN-SUFFIX,id.mail.wo.cn
+DOMAIN-SUFFIX,opencloud.wostore.cn
+DOMAIN-SUFFIX,wosms.cn
+
+# 微信长连接
+DOMAIN-SUFFIX,szlong.weixin.qq.com
+
+# 华为 GRS（服务路由 / 区域接入）
+DOMAIN-SUFFIX,grs.dbankcloud.com
+DOMAIN-SUFFIX,grs.dbankcloud.cn
+DOMAIN-SUFFIX,grs.dbankcloud.eu
+DOMAIN-SUFFIX,grs.dbankcloud.asia
+DOMAIN-SUFFIX,grs.platform.dbankcloud.ru
+
+# 微博 IM / 私信
+DOMAIN-SUFFIX,gw.im.weibo.cn
+DOMAIN-SUFFIX,gw1.im.weibo.cn
+DOMAIN-SUFFIX,dp.im.weibo.cn
+
+# 小米设备服务
+DOMAIN-SUFFIX,sdkconfig.xiaomi.com
+DOMAIN-SUFFIX,api.device.xiaomi.net
+DOMAIN-SUFFIX,metok.sys.miui.com
+DOMAIN-SUFFIX,pdc.micloud.xiaomi.net
+
+
+# =============== 推送通道（2026-11-12 放行，2026-12-16 补全）===============
 # 极光推送 / 个推是 App 消息推送的基础设施（长连接 + 上报），
 # 但上游广告规则集把厂商根域整体归入 "tracking / statistics" 收录
 # （hagezi pro、oisd big、anti-AD、blackmatrix7 等），导致部分 App 收不到推送。
-# 此处按"功能必需"放行根域，与上游的归类判定并不冲突。
+# 此处按"功能必需"放行厂商通道域名，与上游的归类判定并不冲突。
 # 极光推送（JPush / 极光统计 JAnalytics）
 DOMAIN-SUFFIX,jpush.cn
 DOMAIN-SUFFIX,jpush.io
 DOMAIN-SUFFIX,jpushoa.com
 DOMAIN-SUFFIX,jiguang.cn
+DOMAIN-SUFFIX,42r.cn
+DOMAIN-SUFFIX,5566ua.com
+DOMAIN-SUFFIX,aurorapush.cn
+DOMAIN-SUFFIX,e0n.cn
+DOMAIN-SUFFIX,easytomessage.com
+DOMAIN-SUFFIX,japps.cn
+DOMAIN-SUFFIX,jmlk.co
+DOMAIN-SUFFIX,jsurvey.cn
+DOMAIN-SUFFIX,jvoice.cn
+DOMAIN-SUFFIX,kc9.cn
+DOMAIN-SUFFIX,n0q.cn
+DOMAIN-SUFFIX,pushcfg.com
+DOMAIN-SUFFIX,s0n.cn
 
 # 个推（Getui / 个信 igexin）
 DOMAIN-SUFFIX,getui.com
 DOMAIN-SUFFIX,getui.cn
 DOMAIN-SUFFIX,getui.net
 DOMAIN-SUFFIX,igexin.com
+DOMAIN-SUFFIX,gepush.com
+DOMAIN-SUFFIX,igehuo.com
+DOMAIN-SUFFIX,igetui.com

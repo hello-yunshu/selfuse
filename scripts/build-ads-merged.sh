@@ -10,14 +10,18 @@
 #   数十倍；且各集合互相大量重叠。合并成一个 mrs 后内存与解析开销都最小。
 #
 # 收录标准（改动前先按这三条核）：
-#   1. 最近 6 个月有更新；2. 与并集重叠低于 95%；3. 不能命中国内 CDN/登录/IP
-#   关键域名（alicdn、gtimg、qpic、myqcloud、weixin、alipay 等）。
+#   1. 最近 6 个月有更新；2. 与并集重叠低于 95%；3. 不能命中关键业务域名。
+#   关键业务豁免由 white-cn.list（OpenClash 直连白名单）统一提供：
+#   合并求并集后，等于或属于某个豁免域后缀的规则会被剔除，避免上游误收；
+#   位于上游宽泛父域之下的豁免子域（例如 dot.360.cn 之于 360.cn）由运行时
+#   两层白名单兜底，不会为了单个子域删掉整个父域。
 #   已否决：AdAway（2026-04 后停更）、StevenBlack（在其余并集之上增量为 0）、
 #   1Hosts（2026-09 后未更新，且大量 DGA 垃圾域名）。
 #
 # 用法：
 #   MIHOMO=/path/to/mihomo ./scripts/build-ads-merged.sh
 #   OUT=/tmp/x.mrs MIHOMO=... ./scripts/build-ads-merged.sh
+#   WHITELIST=/path/to/white-cn.list MIHOMO=... ./scripts/build-ads-merged.sh
 #
 # 依赖：curl、python3、mihomo（需支持 convert-ruleset 子命令）
 # 输出：dist/ads-merged.mrs、dist/ads-merged.txt、dist/ads-merged.lsr、
@@ -30,11 +34,15 @@
 # 所有产物共用同一集合，杜绝漂移。
 #
 # 深度去重（每次构建自动执行）：
-#   1. 归一化：小写、去行尾空白与结尾点、非 ASCII 转 punycode、去重；
-#   2. 后缀覆盖：若集合内存在父级后缀（如 example.com），其所有子域
+#   1. 归一化：小写、去行尾空白与结尾点、非 ASCII 转 punycode、去重，
+#      并剔除非法主机名与保留伪顶级域（如 .local/.lan/.home.arpa）；
+#   2. 豁免过滤：读取 white-cn.list 的 DOMAIN-SUFFIX/DOMAIN 条目，剔除
+#      等于或属于豁免域后缀的规则（白名单仍是运行时兜底）；
+#   3. 后缀覆盖：若集合内存在父级后缀（如 example.com），其所有子域
 #      （a.example.com）都是冗余，直接删除，父级保留；不依赖公共后缀表；
-#   3. 构建时校验：保留项之间不能互相覆盖、原集合每条都能被保留项命中，
-#      并随机抽样删除/保留条目复验，任一失败即构建失败。
+#   4. 构建时校验：保留项之间不能互相覆盖、原集合每条都能被保留项命中、
+#      豁免域不得被直接规则覆盖、典型广告域必须仍被拦截、且随机抽样
+#      删除/保留条目复验，任一失败即构建失败。
 #
 # 失败即退出，不会产出残缺文件：任何上游下载失败、格式变化、条目数
 # 低于健康下限，脚本都以非 0 退出，CI 因此不会发布新版本。
@@ -48,12 +56,14 @@ LSR_OUT="${LSR_OUT:-$(dirname "$OUT")/ads-merged.lsr}"
 LIST_OUT="${LIST_OUT:-$(dirname "$OUT")/ads-merged.list}"
 META="${META:-$ROOT/dist/build.json}"
 MIHOMO="${MIHOMO:-mihomo}"
+WHITELIST="${WHITELIST:-$ROOT/white-cn.list}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 command -v "$MIHOMO" >/dev/null 2>&1 || { echo "找不到 mihomo，请设置 MIHOMO=/path/to/mihomo" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "需要 python3" >&2; exit 1; }
 command -v curl >/dev/null 2>&1 || { echo "需要 curl" >&2; exit 1; }
+[ -f "$WHITELIST" ] || { echo "找不到白名单/豁免清单：$WHITELIST" >&2; exit 1; }
 
 # name|kind|url|fallback_url
 # kind: mrs = 上游已是 mihomo mrs；yaml = 上游是 clash yaml payload
@@ -98,14 +108,22 @@ for s in "${SRC[@]}"; do
   fi
 done
 
-python3 - "$WORK" "$WORK/merged.yaml" "$WORK/ads-merged.txt" "$WORK/dedup.json" <<'PY'
+# 供 build.json 记录逐源条目数
+: > "$WORK/sources.tsv"
+for s in "${SRC[@]}"; do
+  n="${s%%|*}"; rest="${s#*|}"
+  rest="${rest#*|}"; u="${rest%%|*}"
+  printf '%s\t%s\n' "$n" "$u" >> "$WORK/sources.tsv"
+done
+
+python3 - "$WORK" "$WORK/merged.yaml" "$WORK/ads-merged.txt" "$WORK/dedup.json" "$WHITELIST" "$WORK/sources.tsv" "$WORK/sources.json" <<'PY'
 import json
 import os
 import random
 import re
 import sys
 
-work, yaml_path, txt_path, dedup_path = sys.argv[1:5]
+work, yaml_path, txt_path, dedup_path, whitelist_path, sources_tsv, sources_json_path = sys.argv[1:8]
 
 # 健康下限：低于它就说明上游改格式或返回了空壳，直接失败
 FLOOR = {
@@ -125,6 +143,27 @@ SAMPLE_SIZE = 200
 SAMPLE_SEED = 20261202
 
 IPLIKE = re.compile(r"^[\d.]+$")
+VALID_DOMAIN = re.compile(
+    r"^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+)
+# 保留伪顶级域：不是可公开解析的域名，拦截没有意义且可能误伤本地服务
+RESERVED_SUFFIXES = (".local", ".localhost", ".lan", ".home.arpa", ".invalid", ".test", ".example")
+# 负向回归测试：这些典型广告域必须始终被最终规则拦截
+MUST_BLOCK = (
+    "doubleclick.net",
+    "googleadservices.com",
+    "googlesyndication.com",
+    "googletagmanager.com",
+    "scorecardresearch.com",
+    "adnxs.com",
+    "taboola.com",
+    "outbrain.com",
+    "criteo.com",
+    "amazon-adsystem.com",
+)
+
+skipped_bad = []
 
 
 def norm(line):
@@ -160,7 +199,51 @@ def norm(line):
             t = t.encode("idna").decode("ascii")
         except UnicodeError:
             return None
-    return t.rstrip(".")
+    t = t.rstrip(".")
+    # 严格主机名校验：拒绝下划线等非法字符、空标签、保留伪顶级域
+    if not VALID_DOMAIN.match(t) or t.endswith(RESERVED_SUFFIXES):
+        skipped_bad.append(t)
+        return None
+    return t
+
+
+def load_whitelist(path):
+    """读取 white-cn.list 中的 DOMAIN-SUFFIX / DOMAIN 条目作为豁免域后缀。"""
+    exempt = set()
+    errors = []
+    with open(path, "r", errors="replace") as f:
+        for lineno, raw in enumerate(f, 1):
+            line = raw.rstrip("\r\n")
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            parts = line.split(",")
+            rule_type = parts[0].strip().upper()
+            if rule_type not in ("DOMAIN-SUFFIX", "DOMAIN"):
+                # IP-CIDR 等其他类型不参与域名豁免
+                continue
+            if len(parts) != 2:
+                errors.append("第 %d 行：DOMAIN 规则必须为两列（类型,域名）：%r" % (lineno, line))
+                continue
+            domain = parts[1]
+            if domain != domain.strip():
+                errors.append("第 %d 行：域名前后有多余空白：%r" % (lineno, line))
+                continue
+            domain = domain.lower()
+            if not VALID_DOMAIN.match(domain):
+                errors.append("第 %d 行：非法域名：%r" % (lineno, line))
+                continue
+            exempt.add(domain)
+    if errors:
+        sys.stderr.write("白名单格式错误（%s）：\n" % path)
+        for e in errors[:10]:
+            sys.stderr.write("  %s\n" % e)
+        sys.exit(1)
+    return exempt
+
+
+def is_exempt(domain, exempt):
+    return any(x in exempt for x in [domain] + parent_suffixes(domain))
 
 
 def parent_suffixes(domain):
@@ -174,6 +257,7 @@ def rule_bytes(items):
 
 all_entries = []
 domains = set()
+source_counts = {}
 for name, floor in FLOOR.items():
     path = os.path.join(work, name + ".list")
     local = set()
@@ -183,11 +267,16 @@ for name, floor in FLOOR.items():
             if d:
                 local.add(d)
                 all_entries.append(d)
+    source_counts[name] = len(local)
     sys.stderr.write("  %-14s 条目 %d（下限 %d）\n" % (name, len(local), floor))
     if len(local) < floor:
         sys.stderr.write("异常：%s 只有 %d 条，低于下限 %d，拒绝产出\n" % (name, len(local), floor))
         sys.exit(1)
     domains |= local
+
+if skipped_bad:
+    sys.stderr.write("规则卫生：跳过 %d 行非法/保留域条目，示例：%s\n"
+                     % (len(skipped_bad), ", ".join(sorted(set(skipped_bad))[:5])))
 
 before_entries = len(domains)
 raw_entries = len(all_entries)
@@ -197,16 +286,33 @@ if not (TOTAL_MIN <= before_entries <= TOTAL_MAX):
                      % (before_entries, TOTAL_MIN, TOTAL_MAX))
     sys.exit(1)
 
+# 豁免过滤：white-cn.list 是 OpenClash 白名单，同时作为广告豁免清单。
+# 等于或属于豁免域后缀的广告规则会被剔除；宽泛父域（如 360.cn）不会被删，
+# 其下的豁免子域（如 dot.360.cn）由运行时白名单兜底。
+exempt = load_whitelist(whitelist_path)
+if not exempt:
+    sys.stderr.write("异常：白名单 %s 未解析到任何域名\n" % whitelist_path)
+    sys.exit(1)
+conflict_ads = [s for s in MUST_BLOCK if is_exempt(s, exempt)]
+if conflict_ads:
+    sys.stderr.write("校验失败：豁免清单与典型广告域名冲突：%s\n" % ", ".join(conflict_ads))
+    sys.exit(1)
+exempt_removed = {d for d in domains if is_exempt(d, exempt)}
+filtered = domains - exempt_removed
+after_exempt_entries = len(filtered)
+sys.stderr.write("豁免过滤：白名单 %d 域 -> 移除 %d 条广告规则（唯一剩余 %d 条）\n"
+                 % (len(exempt), len(exempt_removed), after_exempt_entries))
+
 # 深度去重：整份集合都是 DOMAIN-SUFFIX 语义，父级已在集合里时子域完全冗余。
 # 父级必须真实存在于集合中，不按公共后缀表（com.cn / co.uk 等）做任何推断。
 kept = set()
-for d in sorted(domains):
-    if not any(p in domains for p in parent_suffixes(d)):
+for d in sorted(filtered):
+    if not any(p in filtered for p in parent_suffixes(d)):
         kept.add(d)
 
-if not (DEDUP_MIN <= len(kept) <= before_entries):
+if not (DEDUP_MIN <= len(kept) <= after_exempt_entries):
     sys.stderr.write("异常：后缀裁剪后 %d 条，超出合理区间 [%d, %d]，拒绝产出\n"
-                     % (len(kept), DEDUP_MIN, before_entries))
+                     % (len(kept), DEDUP_MIN, after_exempt_entries))
     sys.exit(1)
 
 # 校验 1：保留项不能再被另一个保留项覆盖（保证没有残留冗余）
@@ -216,18 +322,33 @@ if redundant_kept:
                      % (len(redundant_kept), redundant_kept[:3]))
     sys.exit(1)
 
-# 校验 2：原集合每一条都必须能被某个保留项按 DOMAIN-SUFFIX 命中。
-# kept ⊆ domains，且每个 domain 都被 kept 的后缀覆盖，即证明去重前后拦截范围等价。
+# 校验 2：豁免过滤后的每一条都必须能被某个保留项按 DOMAIN-SUFFIX 命中。
 missing = 0
-for d in domains:
+for d in filtered:
     if not any(s in kept for s in [d] + parent_suffixes(d)):
         missing += 1
 if missing:
-    sys.stderr.write("校验失败：%d 条原条目无法被保留集合命中\n" % missing)
+    sys.stderr.write("校验失败：%d 条豁免过滤后的条目无法被保留集合命中\n" % missing)
     sys.exit(1)
 
-# 校验 3：随机抽样被删条目，确认仍能被某个保留的父后缀命中
-removed = sorted(domains - kept)
+# 校验 3：保留项不得落入豁免范围，豁免删除项必须确实属于豁免范围
+leaked_exempt = [k for k in kept if is_exempt(k, exempt)]
+bad_exempt_removed = [d for d in exempt_removed if not is_exempt(d, exempt)]
+if leaked_exempt or bad_exempt_removed:
+    sys.stderr.write("校验失败：豁免过滤异常（泄漏 %d 条，错误移除 %d 条），示例 %s\n"
+                     % (len(leaked_exempt), len(bad_exempt_removed),
+                        (leaked_exempt + bad_exempt_removed)[:3]))
+    sys.exit(1)
+
+# 校验 4：典型广告域名必须仍被最终规则拦截（负向回归测试）
+missing_ads = [s for s in MUST_BLOCK
+               if not any(x in kept for x in [s] + parent_suffixes(s))]
+if missing_ads:
+    sys.stderr.write("校验失败：典型广告域名未被拦截：%s\n" % ", ".join(missing_ads))
+    sys.exit(1)
+
+# 校验 5：随机抽样被删条目，确认仍能被某个保留的父后缀命中
+removed = sorted(filtered - kept)
 rng = random.Random(SAMPLE_SEED)
 sample_removed = rng.sample(removed, min(SAMPLE_SIZE, len(removed)))
 sample_removed_examples = []
@@ -239,39 +360,51 @@ for d in sample_removed:
     if len(sample_removed_examples) < 5:
         sample_removed_examples.append({"removed": d, "matched_suffix": hits[0]})
 
-# 校验 4：随机抽样保留条目，确认它们仍是集合内的根，行为与去重前一致
+# 校验 6：随机抽样保留条目，确认它们仍是过滤后集合内的根
 sample_kept = rng.sample(sorted(kept), min(SAMPLE_SIZE, len(kept)))
 for k in sample_kept:
-    if k not in domains or any(p in kept for p in parent_suffixes(k)):
+    if k not in filtered or any(p in kept for p in parent_suffixes(k)):
         sys.stderr.write("校验失败：保留条目 %s 行为不一致\n" % k)
         sys.exit(1)
 
 exact_duplicates = raw_entries - before_entries
-subdomain_covered = before_entries - len(kept)
+exempt_removed_entries = len(exempt_removed)
+subdomain_covered = after_exempt_entries - len(kept)
 removed_entries = raw_entries - len(kept)
-if removed_entries != exact_duplicates + subdomain_covered:
+if removed_entries != exact_duplicates + exempt_removed_entries + subdomain_covered:
     sys.stderr.write("校验失败：删除条目分类计数不闭合\n")
     sys.exit(1)
 
 before_bytes = rule_bytes(domains)
 after_bytes = rule_bytes(kept)
 sys.stderr.write(
-    "深度去重：%d 行 -> 唯一 %d -> 保留 %d（完全重复 %d，子域覆盖 %d）\n"
-    % (raw_entries, before_entries, len(kept), exact_duplicates, subdomain_covered)
+    "深度去重：%d 行 -> 唯一 %d -> 豁免移除 %d -> 保留 %d（完全重复 %d，子域覆盖 %d）\n"
+    % (raw_entries, before_entries, exempt_removed_entries, len(kept),
+       exact_duplicates, subdomain_covered)
 )
 sys.stderr.write(
-    "自动校验通过：删除样本 %d/%d 仍被父后缀命中，保留样本 %d/%d 无父级冗余\n"
-    % (len(sample_removed), len(sample_removed), len(sample_kept), len(sample_kept))
+    "自动校验通过：删除样本 %d/%d 仍被父后缀命中，保留样本 %d/%d 无父级冗余，"
+    "典型广告域 %d/%d 仍被拦截，豁免域无残留\n"
+    % (len(sample_removed), len(sample_removed), len(sample_kept), len(sample_kept),
+       len(MUST_BLOCK), len(MUST_BLOCK))
 )
 
 with open(dedup_path, "w") as f:
     json.dump({
         "raw_entries": raw_entries,
         "before_entries": before_entries,
+        "after_exempt_entries": after_exempt_entries,
         "after_entries": len(kept),
         "removed_entries": removed_entries,
         "exact_duplicates": exact_duplicates,
         "subdomain_covered": subdomain_covered,
+        "whitelist_entries": len(exempt),
+        "whitelist_removed_entries": exempt_removed_entries,
+        "whitelist_removed_sample": sorted(exempt_removed)[:20],
+        "hygiene_skipped_entries": len(skipped_bad),
+        "hygiene_skipped_sample": sorted(set(skipped_bad))[:20],
+        "must_block_checked": len(MUST_BLOCK),
+        "must_block_ok": len(MUST_BLOCK),
         "before_bytes": before_bytes,
         "after_bytes": after_bytes,
         "sample_removed_checked": len(sample_removed),
@@ -280,6 +413,21 @@ with open(dedup_path, "w") as f:
         "sample_kept_ok": len(sample_kept),
         "sample_removed_examples": sample_removed_examples,
     }, f, ensure_ascii=False)
+
+with open(sources_json_path, "w") as f:
+    sources = []
+    with open(sources_tsv, "r", errors="replace") as tsv:
+        for line in tsv:
+            line = line.rstrip("\r\n")
+            if not line:
+                continue
+            name, url = line.split("\t", 1)
+            sources.append({
+                "name": name,
+                "url": url,
+                "entries": source_counts.get(name, 0),
+            })
+    json.dump(sources, f, ensure_ascii=False)
 
 with open(yaml_path, "w") as f:
     f.write("payload:\n")
@@ -509,18 +657,17 @@ DEDUP_AFTER="$(dedup_field after_entries)"
 DEDUP_REMOVED="$(dedup_field removed_entries)"
 DEDUP_EXACT="$(dedup_field exact_duplicates)"
 DEDUP_COVERED="$(dedup_field subdomain_covered)"
+DEDUP_EXEMPT_AFTER="$(dedup_field after_exempt_entries)"
+DEDUP_WHITELIST="$(dedup_field whitelist_entries)"
+DEDUP_WHITELIST_REMOVED="$(dedup_field whitelist_removed_entries)"
+DEDUP_HYGIENE="$(dedup_field hygiene_skipped_entries)"
+DEDUP_MUSTBLOCK="$(dedup_field must_block_checked)"
 DEDUP_BEFORE_BYTES="$(dedup_field before_bytes)"
 DEDUP_AFTER_BYTES="$(dedup_field after_bytes)"
 mkdir -p "$(dirname "$META")"
 
-# 把来源清单一起写进 build.json，供 manifest 追溯
-sources_json=""
-for s in "${SRC[@]}"; do
-  n="${s%%|*}"; r="${s#*|}"
-  r="${r#*|}"; u="${r%%|*}"
-  sources_json="$sources_json{\"name\":\"$n\",\"url\":\"$u\"},"
-done
-sources_json="[${sources_json%,}]"
+# 来源清单（含逐源条目数）由 python 归一化阶段写入，一并写进 build.json 供 manifest 追溯
+sources_json="$(cat "$WORK/sources.json")"
 
 cat > "$META" <<EOF
 {
@@ -545,6 +692,11 @@ cat > "$META" <<EOF
   "dedup_removed_entries": $DEDUP_REMOVED,
   "dedup_exact_duplicates": $DEDUP_EXACT,
   "dedup_subdomain_covered": $DEDUP_COVERED,
+  "dedup_after_exempt_entries": $DEDUP_EXEMPT_AFTER,
+  "whitelist_entries": $DEDUP_WHITELIST,
+  "whitelist_removed_entries": $DEDUP_WHITELIST_REMOVED,
+  "hygiene_skipped_entries": $DEDUP_HYGIENE,
+  "must_block_checked": $DEDUP_MUSTBLOCK,
   "dedup_before_bytes": $DEDUP_BEFORE_BYTES,
   "dedup_after_bytes": $DEDUP_AFTER_BYTES,
   "generated_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
@@ -556,5 +708,7 @@ printf '完成 %s（%s 字节，%s 条，sha256 %s）\n' "$OUT" "$BYTES" "$N" "$
 printf '完成 %s（%s 字节，%s 条，sha256 %s）\n' "$TXT_OUT" "$TXT_BYTES" "$TXT_LINES" "$TXT_SHA"
 printf '完成 %s（%s 字节，%s 条，跳过 %s 条，sha256 %s）\n' "$LSR_OUT" "$LSR_BYTES" "$LSR_LINES" "$LSR_SKIPPED" "$LSR_SHA"
 printf '完成 %s（%s 字节，%s 条，跳过 %s 条，sha256 %s）\n' "$LIST_OUT" "$LIST_BYTES" "$LIST_LINES" "$LSR_SKIPPED" "$LIST_SHA"
-printf '深度去重：原始 %s 行 -> 唯一 %s -> 保留 %s（完全重复 %s，子域覆盖 %s；%s -> %s 字节）\n' \
-  "$DEDUP_RAW" "$DEDUP_BEFORE" "$DEDUP_AFTER" "$DEDUP_EXACT" "$DEDUP_COVERED" "$DEDUP_BEFORE_BYTES" "$DEDUP_AFTER_BYTES"
+printf '深度去重：原始 %s 行 -> 唯一 %s -> 保留 %s（完全重复 %s，豁免移除 %s，子域覆盖 %s；%s -> %s 字节）\n' \
+  "$DEDUP_RAW" "$DEDUP_BEFORE" "$DEDUP_AFTER" "$DEDUP_EXACT" "$DEDUP_WHITELIST_REMOVED" "$DEDUP_COVERED" "$DEDUP_BEFORE_BYTES" "$DEDUP_AFTER_BYTES"
+printf '白名单豁免：%s 个域名，移除广告规则 %s 条；典型广告域校验 %s 条通过；卫生过滤 %s 行\n' \
+  "$DEDUP_WHITELIST" "$DEDUP_WHITELIST_REMOVED" "$DEDUP_MUSTBLOCK" "$DEDUP_HYGIENE"
